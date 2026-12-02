@@ -109,14 +109,14 @@ The two dials, swept on the hardest scene:
 | 55 | 3.5% | 2.6% | 0.9% | 0% |
 | 70 | 2.6% | 1.7% | 0% | 0% |
 
-### Recall, and why the defaults stay
+### Sensitivity, and why the defaults stay
 
 Every row above lowers the false-positive rate, and every row must also lower
-recall. Measured against 50 night events taken from a running recorder's own
-event log — an index to clips where something actually happened, which random
-sampling cannot supply:
+sensitivity. Measured against 50 night events taken from a running recorder's
+own event log: the fraction of those reference events each setting also
+detected.
 
-| setting | recall | false positives |
+| setting | reference events matched | false positives |
 | --- | --- | --- |
 | **thr 30 / area 10** (default) | **78%** | 0–72%, scene-dependent |
 | thr 40 / area 20 | 64% | ~11–21% |
@@ -124,16 +124,24 @@ sampling cannot supply:
 | thr 70 / area 40 | 48% | 0% |
 
 **No setting is both quiet and sensitive.** The configuration that looks best on
-the false-positive table alone loses three in ten real events.
+the false-positive table alone matches 30 points fewer of the reference events
+than the default (48% against 78%).
 
 So the defaults stay where Frigate put them, and the answer to a noisy camera is
 **a mask, not a higher threshold** — a mask removes the specific thing that
 moves without costing sensitivity anywhere else in the frame. Treat the sweep as
-a tuning guide, not a recommendation.
+a tuning guide, not a recommendation. To measure a mask on recorded footage,
+pass it to `kmd-stream --mask FILE` (one byte per source pixel, zero to ignore);
+blacking out the input instead is not equivalent, because masked pixels are
+left out of contrast normalisation.
 
-That recall figure is agreement with a mature detector rather than with truth,
-so it inherits that detector's mistakes. Spot-checking misses found no visible
-subject in several, which suggests 78% is a floor.
+The matched fraction is agreement with a mature detector rather than with
+truth, and it is not a bound on recall in either direction. The sample contains
+only clips that detector selected: events it missed are absent, so motion this
+module would also miss there is never counted, while the reference events that
+spot-checking found to have no visible subject count against every row. Recall
+over all footage needs independently labelled segments, including periods with
+no reference event.
 
 ## Downscaling is not a detail
 

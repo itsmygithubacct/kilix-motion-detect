@@ -7,7 +7,12 @@
  * gate at all.
  *
  *   ffmpeg -i clip.mkv -f rawvideo -pix_fmt gray -vf scale=640:360 - \
- *     | kmd-stream 640 360 [detect_height] [contrast:0|1]
+ *     | kmd-stream [--mask FILE] 640 360 [detect_height] [contrast:0|1]
+ *
+ * --mask installs a mask before the first frame, in the library's layout:
+ * one byte per source pixel, WIDTH * HEIGHT of them, zero to ignore.  That
+ * measures a mask as the detector applies it, which blacking out the input
+ * does not: masked pixels are left out of contrast normalisation.
  *
  * Prints one line per frame with motion, and a summary to stderr.  A frame
  * with more boxes than the output holds says how many it listed:
@@ -51,6 +56,24 @@ static bool parse_int(const char *text, int minimum, int maximum, int *value)
     return true;
 }
 
+/* Exactly `size` bytes, no fewer and no more. */
+static bool load_mask(const char *path, uint8_t *mask, size_t size)
+{
+    FILE *file = fopen(path, "rb");
+    size_t got;
+    bool ok;
+
+    if (file == NULL) {
+        return false;
+    }
+    got = fread(mask, 1u, size, file);
+    ok = got == size && fgetc(file) == EOF && !ferror(file);
+    if (fclose(file) != 0) {
+        ok = false;
+    }
+    return ok;
+}
+
 static read_status read_full(uint8_t *buffer, size_t size)
 {
     size_t total = 0u;
@@ -84,6 +107,8 @@ main(int argc, char **argv)
     kmd_detector *detector = NULL;
     kmd_box boxes[64];
     kmd_result result;
+    const char *program = argv[0];
+    const char *mask_path = NULL;
     uint8_t *frame;
     size_t frame_size;
     uint64_t frames = 0u;
@@ -94,11 +119,17 @@ main(int argc, char **argv)
     uint64_t total_boxes = 0u;
     int parsed;
 
+    if (argc > 2 && strcmp(argv[1], "--mask") == 0) {
+        mask_path = argv[2];
+        argc -= 2;
+        argv += 2;
+    }
     if (argc < 3 || argc > 8) {
         (void)fprintf(stderr,
-                      "usage: %s WIDTH HEIGHT [DETECT_HEIGHT] [CONTRAST 0|1] "
-                      "[AREA_AVERAGE 0|1] [THRESHOLD] [CONTOUR_AREA]\n",
-                      argv[0]);
+                      "usage: %s [--mask FILE] WIDTH HEIGHT [DETECT_HEIGHT] "
+                      "[CONTRAST 0|1] [AREA_AVERAGE 0|1] [THRESHOLD] "
+                      "[CONTOUR_AREA]\n",
+                      program);
         return 2;
     }
     kmd_config_init(&config);
@@ -145,6 +176,19 @@ main(int argc, char **argv)
     if (frame == NULL) {
         kmd_detector_free(detector);
         return 2;
+    }
+    if (mask_path != NULL) {
+        /* The frame buffer is free until the first read. */
+        if (!load_mask(mask_path, frame, frame_size) ||
+            !kmd_detector_set_mask(detector, frame, frame_size)) {
+            (void)fprintf(stderr,
+                          "mask %s must be a readable file of exactly "
+                          "WIDTH*HEIGHT (%zu) bytes\n",
+                          mask_path, frame_size);
+            free(frame);
+            kmd_detector_free(detector);
+            return 2;
+        }
     }
 
     for (;;) {

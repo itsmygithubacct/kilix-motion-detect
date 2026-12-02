@@ -116,3 +116,61 @@ groups=$(printf '%s\n' "$output" | tr -cd '[' | wc -c)
 [ "$groups" -eq 64 ] || fail "over-capacity frame listed $groups boxes"
 
 printf 'ok stream summary counts transitions, eligibility and boxes\n'
+
+# --mask FILE installs a one-byte-per-pixel mask before the first frame.
+work=$(mktemp -d "${TMPDIR:-/tmp}/kmd-stream-test.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+# 20x20: the left ten columns of every row are ignored.
+half_row='\000\000\000\000\000\000\000\000\000\000\001\001\001\001\001\001\001\001\001\001'
+i=0
+while [ "$i" -lt 20 ]; do
+    printf "$half_row"
+    i=$((i + 1))
+done > "$work/mask"
+left_row='\377\377\377\377\377\377\377\377\377\377\000\000\000\000\000\000\000\000\000\000'
+right_row='\000\000\000\000\000\000\000\000\000\000\377\377\377\377\377\377\377\377\377\377'
+rows()
+{
+    i=0
+    while [ "$i" -lt 20 ]; do
+        printf "$1"
+        i=$((i + 1))
+    done
+}
+
+output=$( { frames 5 '\000' 400; rows "$left_row"; } |
+    "$KMD_STREAM" --mask "$work/mask" 20 20 0 2>/dev/null) ||
+    fail "masked stream was rejected"
+[ -z "$output" ] || fail "motion under the mask was reported: $output"
+output=$( { frames 5 '\000' 400; rows "$right_row"; } |
+    "$KMD_STREAM" --mask "$work/mask" 20 20 0 2>/dev/null) ||
+    fail "masked stream was rejected"
+case "$output" in
+    "frame 6 boxes 1 "*) ;;
+    *) fail "motion outside the mask was not reported: $output" ;;
+esac
+# Control: without the mask the left half is seen.
+output=$( { frames 5 '\000' 400; rows "$left_row"; } |
+    "$KMD_STREAM" 20 20 0 2>/dev/null) ||
+    fail "unmasked stream was rejected"
+case "$output" in
+    "frame 6 boxes 1 "*) ;;
+    *) fail "unmasked control saw no motion: $output" ;;
+esac
+
+head -c 399 "$work/mask" > "$work/short"
+cat "$work/mask" "$work/mask" > "$work/long"
+for bad in short long missing; do
+    if output=$(: | "$KMD_STREAM" --mask "$work/$bad" 20 20 0 2>&1); then
+        fail "$bad mask file was accepted"
+    fi
+    case "$output" in
+        *"mask"*) ;;
+        *) fail "$bad mask file diagnostic is missing: $output" ;;
+    esac
+done
+if "$KMD_STREAM" --mask 2>/dev/null; then
+    fail "--mask without a file was accepted"
+fi
+
+printf 'ok stream mask file\n'
