@@ -1,13 +1,23 @@
 /*
- * White-box checks on which pipeline stages a frame runs.
+ * White-box checks on which pipeline stages a frame runs and what a detector
+ * allocates.
  *
  * The public API cannot see work that was done and then thrown away, so
- * this file includes the implementation with a counting stage hook.  The
- * object in the static library is never pulled in: every symbol it would
- * provide is already defined here.
+ * this file includes the implementation with a counting stage hook and a
+ * counting calloc.  The object in the static library is never pulled in:
+ * every symbol it would provide is already defined here.
  */
 
 #include <stdio.h>
+#include <stdlib.h>   /* before the calloc macro, so the real one is declared */
+
+static size_t calloc_bytes;
+
+static void *counting_calloc(size_t count, size_t size)
+{
+    calloc_bytes += count * size;
+    return calloc(count, size);
+}
 
 static struct stage_counts {
     unsigned long point;
@@ -17,7 +27,9 @@ static struct stage_counts {
 } stage_counts;
 
 #define KMD_STAGE_HOOK(stage) (stage_counts.stage++)
+#define calloc counting_calloc
 #include "../src/kilix_motion_detect.c"
+#undef calloc
 
 #define CHECK(condition)                                                      \
     do {                                                                      \
@@ -247,6 +259,64 @@ test_recalibration_updates_the_background_at_once(void)
     return true;
 }
 
+/*
+ * A label starts only where the left and upper neighbours are both empty, so
+ * no two adjacent pixels both start one and a grid of n pixels has at most
+ * ceil(n / 2) starts.  A checkerboard reaches that bound, every square its
+ * own component; the per-label arrays are sized to it and no larger.
+ */
+static bool
+test_label_arrays_fit_the_component_bound(void)
+{
+    static const int grids[][2] = {
+        {1, 1}, {2, 1}, {1, 9}, {3, 3}, {4, 4}, {5, 4}, {7, 5}, {64, 37}
+    };
+
+    for (size_t g = 0u; g < sizeof(grids) / sizeof(grids[0]); g++) {
+        const int width = grids[g][0];
+        const int height = grids[g][1];
+        const size_t pixels = (size_t)width * (size_t)height;
+        const size_t starts = (pixels + 1u) / 2u;
+        kmd_config config;
+        kmd_detector *detector = NULL;
+        kmd_box *boxes = malloc(pixels * sizeof(*boxes));
+        size_t found = 0u;
+        size_t written;
+
+        CHECK(boxes != NULL);
+        kmd_config_init(&config);
+        config.width = width;
+        config.height = height;
+        config.detect_height = 0;
+        config.contour_area = 1;
+        calloc_bytes = 0u;
+        CHECK(kmd_detector_create(&detector, &config));
+        /* Working images, a float model and a label per pixel, then
+         * parent, area and extents per possible label plus slot zero. */
+        CHECK(calloc_bytes ==
+              sizeof(*detector) + pixels * 4u + pixels * sizeof(float) +
+                  pixels * sizeof(int) +
+                  (starts + 1u) * (2u * sizeof(int) + sizeof(kmd_box)));
+
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                detector->dilated[(size_t)y * (size_t)width + (size_t)x] =
+                    (uint8_t)((x + y) % 2 == 0);
+            }
+        }
+        written = label_components(detector, boxes, pixels, &found);
+        CHECK(found == starts && written == starts);
+        for (size_t i = 0u; i < written; i++) {
+            CHECK(boxes[i].x1 - boxes[i].x0 == 1);
+            CHECK(boxes[i].y1 - boxes[i].y0 == 1);
+            CHECK((boxes[i].x0 + boxes[i].y0) % 2 == 0);
+        }
+        kmd_detector_free(detector);
+        free(boxes);
+    }
+    return true;
+}
+
 typedef bool (*test_function)(void);
 
 typedef struct test_case {
@@ -263,7 +333,9 @@ main(void)
         {"unchanged frames skip component passes",
          test_unchanged_frames_skip_component_passes},
         {"recalibration updates the background at once",
-         test_recalibration_updates_the_background_at_once}
+         test_recalibration_updates_the_background_at_once},
+        {"label arrays fit the component bound",
+         test_label_arrays_fit_the_component_bound}
     };
     size_t passed = 0u;
 

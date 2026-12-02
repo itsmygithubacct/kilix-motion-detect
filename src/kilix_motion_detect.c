@@ -61,6 +61,7 @@ struct kmd_detector {
     int scaled_width;
     int scaled_height;
     size_t scaled_pixels;
+    size_t label_limit;   /* most labels a frame can start; see create */
 
     uint8_t *gray;        /* scaled luma */
     uint8_t *blurred;     /* blur scratch */
@@ -564,7 +565,7 @@ static size_t label_components(kmd_detector *detector, kmd_box *boxes,
     int *parent = detector->parent;
     int *area = detector->area;
     kmd_box *extents = detector->extents;
-    const size_t limit = detector->scaled_pixels;
+    const size_t limit = detector->label_limit;
     int next = 1;
     size_t written = 0u;
     size_t found = 0u;
@@ -584,7 +585,11 @@ static size_t label_components(kmd_detector *detector, kmd_box *boxes,
             left = x > 0 ? labels[index - 1u] : 0;
             if (up == 0 && left == 0) {
                 if ((size_t)next > limit) {
-                    continue;   /* pathological; the frame is all noise */
+                    /* Unreachable by the bound on starts; kept so a
+                     * mistake there drops a label instead of writing
+                     * past the arrays. */
+                    labels[index] = 0;
+                    continue;
                 }
                 parent[next] = next;
                 labels[index] = next;
@@ -731,6 +736,12 @@ bool kmd_detector_create(kmd_detector **out, const kmd_config *config)
     detector->scaled_width = scaled_width;
     detector->scaled_height = scaled_height;
     detector->scaled_pixels = pixels;
+    /* A pixel starts a label only when its left and upper neighbours are
+     * both empty, so no two adjacent pixels both start one.  Walking the
+     * grid in alternating row directions visits every pixel along one path,
+     * and a path of n vertices holds at most ceil(n / 2) non-adjacent ones:
+     * the per-label arrays need that many slots plus label zero. */
+    detector->label_limit = (pixels + 1u) / 2u;
     detector->calibrating = true;
 
     detector->gray = calloc(pixels, 1u);
@@ -739,9 +750,9 @@ bool kmd_detector_create(kmd_detector **out, const kmd_config *config)
     detector->dilated = calloc(pixels, 1u);
     detector->model = calloc(pixels, sizeof(float));
     detector->labels = calloc(pixels, sizeof(int));
-    detector->parent = calloc(pixels + 1u, sizeof(int));
-    detector->area = calloc(pixels + 1u, sizeof(int));
-    detector->extents = calloc(pixels + 1u, sizeof(kmd_box));
+    detector->parent = calloc(detector->label_limit + 1u, sizeof(int));
+    detector->area = calloc(detector->label_limit + 1u, sizeof(int));
+    detector->extents = calloc(detector->label_limit + 1u, sizeof(kmd_box));
     if (detector->gray == NULL || detector->blurred == NULL ||
         detector->binary == NULL || detector->dilated == NULL ||
         detector->model == NULL || detector->labels == NULL ||
