@@ -677,7 +677,11 @@ bool kmd_detector_create(kmd_detector **out, const kmd_config *config)
     if (config->contour_area < 1 || config->blur_radius < 0) {
         return false;
     }
-    if (!isfinite(config->frame_alpha) || config->frame_alpha <= 0.0f ||
+    /* Below the minimum, an update toward a pixel one level away rounds
+     * back to the same float near the top of the range, and a parked
+     * object can stay motion forever. */
+    if (!isfinite(config->frame_alpha) ||
+        config->frame_alpha < KMD_MIN_FRAME_ALPHA ||
         config->frame_alpha > 1.0f) {
         return false;
     }
@@ -1025,8 +1029,9 @@ size_t kmd_detect(
      * Motion has to persist before it is absorbed.  Averaging in a single
      * frame of movement makes the object part of the background, and the
      * next frame differences it away - so a slow walk across the frame
-     * would fade out halfway.  While calibrating the rate is much higher,
-     * because converging fast is the whole job.
+     * would fade out halfway.  While calibrating the rate is much higher
+     * and every frame is folded, because converging fast is the whole job
+     * and the scene that caused it is not a subject to protect.
      */
     {
         const float alpha = detector->calibrating
@@ -1038,7 +1043,8 @@ size_t kmd_detect(
             if (detector->motion_frames < PERSIST_FRAMES) {
                 detector->motion_frames++;
             }
-            fold = detector->motion_frames >= PERSIST_FRAMES;
+            fold = detector->calibrating ||
+                   detector->motion_frames >= PERSIST_FRAMES;
         } else {
             detector->motion_frames = 0;
             fold = true;

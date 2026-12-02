@@ -198,7 +198,8 @@ dependency-free.
 
 `kmd_detector_create()` rejects invalid, non-finite, unrepresentable, or unsafe
 configurations and leaves its output pointer null. `frame_alpha` must be finite
-and in `(0, 1]`; the scene-change and skip fractions must be finite and in
+and in `[1e-4, 1]` (`KMD_MIN_FRAME_ALPHA`), the slowest rate the float model can
+still follow; the scene-change and skip fractions must be finite and in
 `[0, 1]`. A blur radius larger than the working image is safe and is clamped to
 the image extent.
 

@@ -34,6 +34,9 @@ extern "C" {
 #define KILIX_MOTION_DETECT_VERSION_MINOR 2
 #define KILIX_MOTION_DETECT_VERSION_PATCH 0
 
+/* The slowest background learning rate kmd_config.frame_alpha accepts. */
+#define KMD_MIN_FRAME_ALPHA 1e-4f
+
 /*
  * Input pixel layout.
  *
@@ -101,7 +104,8 @@ typedef struct kmd_config {
 
     /*
      * How fast the background model follows the scene, per frame.
-     * Must be finite and in (0, 1].  Default 0.01: a change persists as
+     * Must be finite and in [KMD_MIN_FRAME_ALPHA, 1]; slower rates are
+     * below what the float model can resolve.  Default 0.01: a change persists as
      * motion for about a hundred frames before becoming the new background.
      * Raise it and a person standing still vanishes sooner; lower it and a
      * moved chair reports motion for minutes.

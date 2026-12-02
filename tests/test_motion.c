@@ -1104,6 +1104,55 @@ test_blur_does_not_count_masked_cells(void)
     return true;
 }
 
+/*
+ * The slowest accepted learning rate must still absorb a stationary change.
+ * Below the float model's resolution an update rounds back to the same
+ * value and a parked object reports motion forever, so such rates are
+ * rejected rather than accepted and silently stalled.
+ */
+static bool
+test_the_slowest_learning_rate_still_converges(void)
+{
+    kmd_config config;
+    kmd_detector *detector = NULL;
+    uint8_t frame[2] = {0u, 0u};
+    kmd_result result;
+    long frames_until_quiet = -1;
+
+    kmd_config_init(&config);
+    config.width = 2;
+    config.height = 1;
+    config.detect_height = 0;
+    config.threshold = 1;
+    config.contour_area = 1;
+    config.improve_contrast = false;
+    config.area_average = false;
+    config.blur_radius = 0;
+    config.frame_alpha = 1e-6f;
+    CHECK(!kmd_detector_create(&detector, &config));
+    config.frame_alpha = KMD_MIN_FRAME_ALPHA * 0.99f;
+    CHECK(!kmd_detector_create(&detector, &config));
+    config.frame_alpha = KMD_MIN_FRAME_ALPHA;
+    CHECK(kmd_detector_create(&detector, &config));
+
+    for (int i = 0; i < 5; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    }
+    CHECK(!result.calibrating);
+    frame[1] = 255u;   /* something is parked, and stays */
+    for (long i = 0; i < 1000000L; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+        CHECK(!result.calibrating);
+        if (result.found == 0u) {
+            frames_until_quiet = i;
+            break;
+        }
+    }
+    CHECK(frames_until_quiet > 1000);   /* slow, as asked for */
+    kmd_detector_free(detector);
+    return true;
+}
+
 typedef bool (*test_function)(void);
 
 typedef struct test_case {
@@ -1147,7 +1196,9 @@ main(void)
         {"a masked brightness change is invisible",
          test_a_masked_brightness_change_is_invisible},
         {"blur does not count masked cells",
-         test_blur_does_not_count_masked_cells}
+         test_blur_does_not_count_masked_cells},
+        {"the slowest learning rate still converges",
+         test_the_slowest_learning_rate_still_converges}
     };
     size_t passed = 0u;
 

@@ -189,6 +189,64 @@ test_unchanged_frames_skip_component_passes(void)
     return true;
 }
 
+/*
+ * Recalibration exists to converge fast, so the background must start
+ * following a scene change on the frame that reports it.  Persistence, which
+ * keeps a single frame of movement out of the model, applies only once the
+ * detector has converged.
+ */
+static bool
+test_recalibration_updates_the_background_at_once(void)
+{
+    kmd_config config;
+    kmd_detector *detector = NULL;
+    uint8_t *frame = malloc((size_t)W * H);
+    kmd_result result;
+    int calibrating_frames = 0;
+
+    CHECK(frame != NULL);
+    kmd_config_init(&config);
+    config.width = W;
+    config.height = H;
+    config.detect_height = 0;
+    CHECK(kmd_detector_create(&detector, &config));
+    memset(frame, 0, (size_t)W * H);
+    for (int i = 0; i < 20; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    }
+    CHECK(!result.calibrating);
+
+    /* Positive control: converged, a subject's first frame is not folded. */
+    memset(frame + (size_t)20 * W + 20, 255, 10u);
+    (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    CHECK(result.found == 1u && !result.calibrating);
+    CHECK(detector->model[(size_t)20 * W + 25] == 0.0f);
+    memset(frame, 0, (size_t)W * H);
+    for (int i = 0; i < 20; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    }
+    CHECK(!result.calibrating);
+
+    /* The lights come on. */
+    memset(frame, 255, (size_t)W * H);
+    (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    CHECK(result.scene_changed && result.calibrating);
+    CHECK(detector->model[0] > 0.0f);
+    calibrating_frames = 1;
+    for (int i = 0; i < 40 && result.calibrating; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+        if (result.calibrating) {
+            calibrating_frames++;
+        }
+    }
+    CHECK(!result.calibrating);
+    /* 0.8^n * 255 must fall within the threshold of 30: ten frames. */
+    CHECK(calibrating_frames <= 10);
+    kmd_detector_free(detector);
+    free(frame);
+    return true;
+}
+
 typedef bool (*test_function)(void);
 
 typedef struct test_case {
@@ -203,7 +261,9 @@ main(void)
         {"full-resolution gray is copied bit for bit",
          test_full_resolution_gray_is_copied_bit_for_bit},
         {"unchanged frames skip component passes",
-         test_unchanged_frames_skip_component_passes}
+         test_unchanged_frames_skip_component_passes},
+        {"recalibration updates the background at once",
+         test_recalibration_updates_the_background_at_once}
     };
     size_t passed = 0u;
 
