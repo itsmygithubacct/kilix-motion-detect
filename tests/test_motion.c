@@ -1000,6 +1000,110 @@ test_crossing_the_contrast_cutoff_keeps_the_mapping(void)
     return true;
 }
 
+/*
+ * What happens under a mask must not change results outside it.  The
+ * contrast percentiles used to be taken over every working pixel, so a
+ * masked half brightening moved the mapping for the unchanged visible half
+ * and produced boxes there.
+ */
+static bool
+test_a_masked_brightness_change_is_invisible(void)
+{
+    enum { SIDE = 100 };
+    static uint8_t frame[SIDE * SIDE];
+    static uint8_t mask[SIDE * SIDE];
+    kmd_config config;
+    kmd_detector *detector = NULL;
+    kmd_result result;
+
+    kmd_config_init(&config);
+    config.width = SIDE;
+    config.height = SIDE;
+    CHECK(kmd_detector_create(&detector, &config));
+    for (int y = 0; y < SIDE; y++) {
+        for (int x = 0; x < SIDE; x++) {
+            mask[y * SIDE + x] = (uint8_t)(x < 50 ? 0u : 1u);
+            /* Two visible bands, and a masked half matching the brighter. */
+            frame[y * SIDE + x] = (uint8_t)(x >= 50 && x < 75 ? 90u : 110u);
+        }
+    }
+    CHECK(kmd_detector_set_mask(detector, mask, sizeof(mask)));
+    for (int i = 0; i < 500; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    }
+    CHECK(!result.calibrating && result.found == 0u);
+
+    for (int y = 0; y < SIDE; y++) {
+        memset(frame + y * SIDE, 250, 50u);   /* only the masked half */
+    }
+    for (int i = 0; i < 20; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+        CHECK(result.found == 0u);
+        CHECK(result.motion_fraction == 0.0f);
+        CHECK(!result.calibrating && !result.scene_changed);
+    }
+
+    /* Positive control: the same change in the visible half is seen. */
+    for (int y = 0; y < SIDE; y++) {
+        memset(frame + y * SIDE + 60, 250, 10u);
+    }
+    (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    CHECK(result.found >= 1u);
+    kmd_detector_free(detector);
+    return true;
+}
+
+/*
+ * Blur spreads active signal into neighbouring masked cells.  Those cells
+ * must still not count as changed, or narrow monitored regions reach the
+ * skip threshold on motion half the size and lose every box.
+ */
+static bool
+test_blur_does_not_count_masked_cells(void)
+{
+    enum { SIDE = 100 };
+    static uint8_t frame[SIDE * SIDE];
+    static uint8_t mask[SIDE * SIDE];
+
+    for (int radius = 0; radius <= 2; radius++) {
+        kmd_config config;
+        kmd_detector *detector = NULL;
+        kmd_box box;
+        kmd_result result;
+
+        kmd_config_init(&config);
+        config.width = SIDE;
+        config.height = SIDE;
+        config.detect_height = 0;
+        config.skip_threshold = 0.03f;
+        config.blur_radius = radius;
+        CHECK(kmd_detector_create(&detector, &config));
+        memset(mask, 0, sizeof(mask));
+        for (int y = 0; y < SIDE; y++) {
+            mask[y * SIDE + 49] = 1u;
+            mask[y * SIDE + 50] = 1u;
+        }
+        CHECK(kmd_detector_set_mask(detector, mask, sizeof(mask)));
+        memset(frame, 0, sizeof(frame));
+        for (int i = 0; i < 5; i++) {
+            (void)kmd_detect(detector, frame, NULL, 0u, &result);
+        }
+        CHECK(!result.calibrating);
+
+        /* The two visible columns go from black to white: 2% changed. */
+        for (int y = 0; y < SIDE; y++) {
+            frame[y * SIDE + 49] = 255u;
+            frame[y * SIDE + 50] = 255u;
+        }
+        CHECK(kmd_detect(detector, frame, &box, 1u, &result) == 1u);
+        CHECK(result.motion_fraction == 0.02f);
+        CHECK(!result.skipped);
+        CHECK(result.found == 1u);
+        kmd_detector_free(detector);
+    }
+    return true;
+}
+
 typedef bool (*test_function)(void);
 
 typedef struct test_case {
@@ -1039,7 +1143,11 @@ main(void)
         {"a static patch is not motion after startup",
          test_a_static_patch_is_not_motion_after_startup},
         {"crossing the contrast cutoff keeps the mapping",
-         test_crossing_the_contrast_cutoff_keeps_the_mapping}
+         test_crossing_the_contrast_cutoff_keeps_the_mapping},
+        {"a masked brightness change is invisible",
+         test_a_masked_brightness_change_is_invisible},
+        {"blur does not count masked cells",
+         test_blur_does_not_count_masked_cells}
     };
     size_t passed = 0u;
 

@@ -9,8 +9,9 @@
  *   2. contrast        normalised against a rolling window of recent
  *                      frames, so a lighting change does not read as
  *                      whole-frame motion
- *   3. mask            after contrast, so a masked region cannot drag the
- *                      window around and change results elsewhere
+ *   3. mask            left out of the contrast statistics, so a masked
+ *                      region cannot drag the window around and change
+ *                      results elsewhere; pinned to zero around the blur
  *   4. blur            kills isolated sensor-noise pixels, which IR
  *                      footage produces in quantity
  *   5. difference      against the model, threshold, dilate
@@ -268,16 +269,31 @@ static void downscale_luma_average(
  */
 static void improve_contrast(kmd_detector *detector)
 {
-    const size_t count = detector->scaled_pixels;
+    const size_t pixels = detector->scaled_pixels;
     uint8_t *gray = detector->gray;
+    size_t count = 0u;
     size_t cumulative = 0u;
     int low = 0;
     int high = 255;
     unsigned bins[256];
 
+    /* The percentiles describe only what is watched.  A masked region is
+     * excluded, or its own brightness changes would move the mapping for
+     * the visible part and show up there as motion.  With every cell
+     * masked the ranks below find no span and the window is left alone. */
     memset(bins, 0, sizeof(bins));
-    for (size_t i = 0u; i < count; i++) {
-        bins[gray[i]]++;
+    if (detector->has_mask) {
+        for (size_t i = 0u; i < pixels; i++) {
+            if (detector->mask[i] != 0u) {
+                bins[gray[i]]++;
+                count++;
+            }
+        }
+    } else {
+        for (size_t i = 0u; i < pixels; i++) {
+            bins[gray[i]]++;
+        }
+        count = pixels;
     }
     {
         const size_t low_target =
@@ -352,7 +368,7 @@ static void improve_contrast(kmd_detector *detector)
             }
             lut[v] = (uint8_t)value;
         }
-        for (size_t i = 0u; i < count; i++) {
+        for (size_t i = 0u; i < pixels; i++) {
             gray[i] = lut[gray[i]];
         }
     }
@@ -911,6 +927,16 @@ size_t kmd_detect(
         }
     }
     blur(detector);
+    if (detector->has_mask) {
+        /* The blur spreads visible signal into masked neighbours; put them
+         * back to zero so they never count as changed, while the fraction
+         * keeps its whole-frame denominator. */
+        for (size_t i = 0u; i < pixels; i++) {
+            if (detector->mask[i] == 0u) {
+                detector->gray[i] = 0u;
+            }
+        }
+    }
 
     /* The first frame after creation or a reset is the best estimate of the
      * background there is.  Differencing it against an empty model reports

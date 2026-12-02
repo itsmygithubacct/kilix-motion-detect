@@ -202,9 +202,11 @@ void kmd_detector_free(kmd_detector *detector);
  * that has polygons already has something that can draw them.  It also
  * keeps the module free of dependencies.
  *
- * Masking happens after contrast normalisation and before differencing,
- * matching Frigate.  Masking first would let a bright masked region drag
- * the contrast window around and change results elsewhere in the frame.
+ * Masked pixels are left out of the contrast percentiles and pinned to a
+ * constant before differencing, so a bright masked region cannot drag the
+ * contrast window around and change results elsewhere in the frame.  Blur
+ * spill into masked cells is not counted as change; motion_fraction keeps
+ * the whole working frame as its denominator.
  *
  * Changing the mask resets the background model: the masked-out pixels
  * are pinned to a constant, so the old model no longer describes the

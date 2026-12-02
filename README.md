@@ -184,6 +184,11 @@ source pixel is active. Mask boundaries therefore have working-cell granularity:
 mask the full source footprint of a cell to suppress it. The mask is copied, and
 changing or clearing it resets background calibration.
 
+Masked cells take no part in contrast normalisation or in the changed-pixel
+count, so a brightness change under the mask cannot move the visible picture's
+contrast or push it over the skip threshold. `motion_fraction` is still a
+fraction of the whole working frame.
+
 A bitmap rather than polygons, on purpose: rasterising a polygon is a geometry
 problem, this module is arithmetic on pixels, and a caller that has polygons
 already has something that can draw them. It also keeps the module
