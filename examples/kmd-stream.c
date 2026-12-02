@@ -9,7 +9,14 @@
  *   ffmpeg -i clip.mkv -f rawvideo -pix_fmt gray -vf scale=640:360 - \
  *     | kmd-stream 640 360 [detect_height] [contrast:0|1]
  *
- * Prints one line per frame with motion, and a summary to stderr.
+ * Prints one line per frame with motion, and a summary to stderr.  A frame
+ * with more boxes than the output holds says how many it listed:
+ *
+ *   frame 51 boxes 100 listed 64 fraction 0.2100 [x,y wxh] ...
+ *
+ * scene_changes counts transitions into a scene change, not the frames
+ * spent re-converging after one.  motion_rate is n/a when no frame got past
+ * calibration, since nothing was measured.
  */
 
 #include "kilix_motion_detect.h"
@@ -83,6 +90,7 @@ main(int argc, char **argv)
     uint64_t motion_frames = 0u;
     uint64_t calibrating_frames = 0u;
     uint64_t scene_changes = 0u;
+    bool in_scene_change = false;
     uint64_t total_boxes = 0u;
     int parsed;
 
@@ -165,9 +173,10 @@ main(int argc, char **argv)
             if (result.calibrating) {
                 calibrating_frames++;
             }
-            if (result.scene_changed) {
+            if (result.scene_changed && !in_scene_change) {
                 scene_changes++;
             }
+            in_scene_change = result.scene_changed;
             /* Boxes during calibration are the startup burst, not findings. */
             if (!result.calibrating && result.found > 0u) {
                 const uint64_t found = (uint64_t)result.found;
@@ -178,8 +187,11 @@ main(int argc, char **argv)
                 } else {
                     total_boxes += found;
                 }
-                if (printf("frame %" PRIu64 " boxes %zu fraction %.4f",
-                           frames, result.found,
+                if (printf("frame %" PRIu64 " boxes %zu", frames,
+                           result.found) < 0 ||
+                    (count < result.found &&
+                     printf(" listed %zu", count) < 0) ||
+                    printf(" fraction %.4f",
                            (double)result.motion_fraction) < 0) {
                     free(frame);
                     kmd_detector_free(detector);
@@ -203,18 +215,23 @@ main(int argc, char **argv)
         }
     }
     {
-        const int summary = fprintf(
+        char rate[32] = "n/a";
+        int summary;
+        int flush;
+
+        if (frames > calibrating_frames) {
+            (void)snprintf(rate, sizeof(rate), "%.1f%%",
+                           100.0 * (double)motion_frames /
+                               (double)(frames - calibrating_frames));
+        }
+        summary = fprintf(
             stderr,
             "frames=%" PRIu64 " calibrating=%" PRIu64
             " motion_frames=%" PRIu64 " boxes=%" PRIu64
-            " scene_changes=%" PRIu64 " motion_rate=%.1f%%\n",
+            " scene_changes=%" PRIu64 " motion_rate=%s\n",
             frames, calibrating_frames, motion_frames, total_boxes,
-            scene_changes,
-            frames > calibrating_frames
-                ? 100.0 * (double)motion_frames /
-                      (double)(frames - calibrating_frames)
-                : 0.0);
-        const int flush = fflush(stdout);
+            scene_changes, rate);
+        flush = fflush(stdout);
 
         free(frame);
         kmd_detector_free(detector);
