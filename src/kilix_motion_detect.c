@@ -48,6 +48,12 @@
 #define CALIBRATION_MOTION 0.05f
 #define CALIBRATION_BOXES 4
 
+/* Stage hook for the white-box tests in tests/test_stages.c, which include
+ * this file with a counting definition.  It compiles to nothing here. */
+#ifndef KMD_STAGE_HOOK
+#define KMD_STAGE_HOOK(stage) ((void)0)
+#endif
+
 struct kmd_detector {
     kmd_config config;
 
@@ -128,6 +134,7 @@ static void downscale_luma(const kmd_detector *detector, const uint8_t *frame)
     const int height = detector->scaled_height;
     const kmd_pixfmt format = detector->config.pixfmt;
     uint8_t *out = detector->gray;
+    KMD_STAGE_HOOK(point);
     /* This step/carry walk samples at the boundaries of the
      * scale_coordinate() partition; see that function before changing
      * the stepping. */
@@ -183,6 +190,7 @@ static void downscale_luma_average(
     const int height = detector->scaled_height;
     const kmd_pixfmt format = detector->config.pixfmt;
     uint8_t *out = detector->gray;
+    KMD_STAGE_HOOK(average);
     /* This step/carry walk produces the cell bounds of the
      * scale_coordinate() partition; see that function before changing
      * the stepping. */
@@ -442,6 +450,7 @@ static void dilate(kmd_detector *detector)
     uint8_t *horizontal = detector->blurred;
     uint8_t *out = detector->dilated;
 
+    KMD_STAGE_HOOK(dilate);
     for (size_t y = 0u; y < height; y++) {
         const size_t row = y * width;
 
@@ -540,6 +549,7 @@ static size_t label_components(kmd_detector *detector, kmd_box *boxes,
     size_t written = 0u;
     size_t found = 0u;
 
+    KMD_STAGE_HOOK(label);
     for (int y = 0; y < height; y++) {
         for (int x = 0; x < width; x++) {
             const size_t index = (size_t)y * (size_t)width + (size_t)x;
@@ -868,7 +878,16 @@ size_t kmd_detect(
         return 0u;
     }
 
-    if (detector->config.area_average) {
+    if (detector->scaled_width == detector->config.width &&
+        detector->scaled_height == detector->config.height) {
+        /* Every working cell is one source pixel, so averaging and
+         * sampling agree and only the luma conversion is left to do. */
+        if (detector->config.pixfmt == KMD_PIXFMT_GRAY) {
+            memcpy(detector->gray, frame, pixels);
+        } else {
+            downscale_luma(detector, frame);
+        }
+    } else if (detector->config.area_average) {
         downscale_luma_average(detector, frame);
     } else {
         downscale_luma(detector, frame);
@@ -928,9 +947,12 @@ size_t kmd_detect(
     }
 
     /* Dilate, so a blob broken by a single sub-threshold pixel stays one
-     * blob rather than becoming two boxes. */
-    dilate(detector);
-    written = label_components(detector, boxes, capacity, &found);
+     * blob rather than becoming two boxes.  With nothing changed there is
+     * no blob to find, and a quiet camera is the common case. */
+    if (changed != 0u) {
+        dilate(detector);
+        written = label_components(detector, boxes, capacity, &found);
+    }
 
     /* Converged once the scene is quiet: little changed, few blobs. */
     if (fraction < CALIBRATION_MOTION && found <= (size_t)CALIBRATION_BOXES) {
