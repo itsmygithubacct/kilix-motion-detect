@@ -25,6 +25,7 @@ TEST_SOURCES := $(wildcard tests/test_*.c)
 TEST_BINARIES := $(patsubst tests/test_%.c,$(BUILD_DIR)/test-%,$(TEST_SOURCES))
 
 BENCH_BIN := $(BUILD_DIR)/kmd-bench
+BENCH_PERTURBED_BIN := $(BUILD_DIR)/kmd-bench-perturbed
 STREAM_BIN := $(BUILD_DIR)/kmd-stream
 FUZZ_BIN := $(BUILD_DIR)/fuzz-motion
 FUZZ_CASES ?= 10000
@@ -62,13 +63,20 @@ test: $(TEST_BINARIES) $(STREAM_BIN)
 # The cost side of every claim in the README: per-frame time at several
 # working heights, with and without contrast normalisation.  Timing is
 # informational; the workload's motion-decision checksum is held to
-# tests/bench.expected (see tests/checksum.sh).
-bench: $(BENCH_BIN)
+# tests/bench.expected (see tests/checksum.sh).  A second build changes
+# decisions in the default configuration alone, which both sweeps run, and
+# its checksum must differ: the baseline has to notice that kind of drift.
+bench: $(BENCH_BIN) $(BENCH_PERTURBED_BIN)
 	@sh tests/checksum.sh tests/bench.expected $(BENCH_BIN)
+	@sh tests/checksum-differs.sh tests/bench.expected $(BENCH_PERTURBED_BIN)
 
 $(BENCH_BIN): examples/bench.c $(STATIC_LIB) | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(EXTRA_CFLAGS) $(LDFLAGS) \
 		$(EXTRA_LDFLAGS) $< $(STATIC_LIB) $(LDLIBS) -o $@
+
+$(BENCH_PERTURBED_BIN): examples/bench.c $(STATIC_LIB) | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) -DKMD_BENCH_PERTURB_DEFAULT $(CFLAGS) $(EXTRA_CFLAGS) \
+		$(LDFLAGS) $(EXTRA_LDFLAGS) $< $(STATIC_LIB) $(LDLIBS) -o $@
 
 # Runs the detector over raw frames on stdin, for measuring against real
 # footage rather than synthetic scenes.

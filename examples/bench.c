@@ -22,6 +22,20 @@
 
 enum { W = 640, H = 360, FRAMES = 300, WARMUP = 30 };
 
+#define FNV_OFFSET UINT64_C(1469598103934665603)
+#define FNV_PRIME UINT64_C(1099511628211)
+
+/* Fold `value` in at a fixed width, least significant byte first, so the
+ * checksum does not depend on the host's integer sizes or byte order. */
+static uint64_t hash_uint(uint64_t hash, uint64_t value, unsigned width)
+{
+    for (unsigned i = 0u; i < width; i++) {
+        hash ^= (uint8_t)(value >> (8u * i));
+        hash *= FNV_PRIME;
+    }
+    return hash;
+}
+
 static unsigned seed = 1u;
 
 static unsigned next_random(void)
@@ -75,7 +89,7 @@ static bench_result run(int detect_height, bool contrast, bool average,
     kmd_detector *detector = NULL;
     kmd_box boxes[64];
     double elapsed = 0.0;
-    uint64_t checksum = UINT64_C(1469598103934665603);
+    uint64_t checksum = FNV_OFFSET;
 
     kmd_config_init(&config);
     config.width = W;
@@ -84,6 +98,13 @@ static bench_result run(int detect_height, bool contrast, bool average,
     config.improve_contrast = contrast;
     config.area_average = average;
     config.blur_radius = blur_radius;
+#ifdef KMD_BENCH_PERTURB_DEFAULT
+    /* Built only by `make bench` to prove the checksum sees a decision
+     * change confined to the default configuration, which runs twice. */
+    if (detect_height == 100 && contrast && average && blur_radius == 1) {
+        config.threshold = 255;
+    }
+#endif
     if (!kmd_detector_create(&detector, &config)) {
         return (bench_result){-1.0, 0u};
     }
@@ -103,9 +124,18 @@ static bench_result run(int detect_height, bool contrast, bool average,
         count = kmd_detect(detector, frame, boxes, 64u, &result);
         elapsed += now_ms() - start;
         memcpy(&fraction_bits, &result.motion_fraction, sizeof(fraction_bits));
-        checksum ^= (uint64_t)count + ((uint64_t)result.found << 8) +
-                    ((uint64_t)fraction_bits << 16);
-        checksum *= UINT64_C(1099511628211);
+        checksum = hash_uint(checksum, count, 8u);
+        checksum = hash_uint(checksum, result.found, 8u);
+        checksum = hash_uint(checksum, fraction_bits, 4u);
+        checksum = hash_uint(checksum, result.calibrating, 1u);
+        checksum = hash_uint(checksum, result.scene_changed, 1u);
+        checksum = hash_uint(checksum, result.skipped, 1u);
+        for (size_t b = 0u; b < count; b++) {
+            checksum = hash_uint(checksum, (uint32_t)boxes[b].x0, 4u);
+            checksum = hash_uint(checksum, (uint32_t)boxes[b].y0, 4u);
+            checksum = hash_uint(checksum, (uint32_t)boxes[b].x1, 4u);
+            checksum = hash_uint(checksum, (uint32_t)boxes[b].y1, 4u);
+        }
     }
     kmd_detector_free(detector);
     return (bench_result){elapsed / (double)FRAMES, checksum};
@@ -117,7 +147,10 @@ main(void)
     static const int heights[] = {360, 180, 100, 64};
     uint8_t *frame = malloc((size_t)W * H);
     double baseline = 0.0;
-    uint64_t checksum = 0u;
+    /* Each configuration's checksum goes in with the configuration, in run
+     * order.  An order-free combination such as XOR cancels the default
+     * configuration, which both sweeps run. */
+    uint64_t checksum = FNV_OFFSET;
 
     if (frame == NULL) {
         return 1;
@@ -137,12 +170,19 @@ main(void)
             char label[32];
 
             if (ms < 0.0) {
-                continue;
+                (void)fprintf(stderr, "configuration %d/%d/%d failed\n",
+                              heights[i], contrast, average);
+                free(frame);
+                return 1;
             }
             if (i == 0u && pass == 0) {
                 baseline = ms;
             }
-            checksum ^= result.checksum;
+            checksum = hash_uint(checksum, (uint32_t)heights[i], 4u);
+            checksum = hash_uint(checksum, contrast, 1u);
+            checksum = hash_uint(checksum, average, 1u);
+            checksum = hash_uint(checksum, 1u, 4u);
+            checksum = hash_uint(checksum, result.checksum, 8u);
             (void)snprintf(label, sizeof(label), "%d", heights[i]);
             (void)printf("%-8s %-9s %-8s %10.3f %8.1fx %15.1f%%\n",
                          pass == 0 ? label : "", contrast ? "on" : "off",
@@ -154,11 +194,18 @@ main(void)
     for (int radius = 0; radius <= 16; radius = radius == 0 ? 1 : radius * 4) {
         const bench_result result = run(100, true, true, radius, frame);
 
-        if (result.milliseconds >= 0.0) {
-            (void)printf("radius %-2d %10.3f ms/frame\n",
-                         radius, result.milliseconds);
-            checksum ^= result.checksum;
+        if (result.milliseconds < 0.0) {
+            (void)fprintf(stderr, "blur radius %d failed\n", radius);
+            free(frame);
+            return 1;
         }
+        (void)printf("radius %-2d %10.3f ms/frame\n",
+                     radius, result.milliseconds);
+        checksum = hash_uint(checksum, 100u, 4u);
+        checksum = hash_uint(checksum, 1u, 1u);
+        checksum = hash_uint(checksum, 1u, 1u);
+        checksum = hash_uint(checksum, (uint32_t)radius, 4u);
+        checksum = hash_uint(checksum, result.checksum, 8u);
     }
     (void)printf("\nPercentages are of one core: ms/frame x fps / 10.\n");
     (void)printf("checksum=%016" PRIx64 "\n", checksum);

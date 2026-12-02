@@ -398,14 +398,16 @@ test_boxes_reach_exact_source_edges(void)
  * everything expensive, so a detector that fires on a still scene costs
  * more than one that misses a subject.
  */
+/* Frames, out of 200 measured on a settled detector, that found anything.
+ * `inject` adds a bright patch to one measured frame, or -1 for none.  Boxes
+ * are counted from result.found: no box array is passed, so the return
+ * value would always be zero. */
 static bool
-test_a_still_scene_reports_no_motion(void)
+count_noisy_frames(int inject, int *noisy_frames, kmd_result *result)
 {
     kmd_config config;
     kmd_detector *detector = NULL;
     uint8_t *frame = malloc((size_t)W * H);
-    kmd_result result;
-    int noisy_frames = 0;
 
     CHECK(frame != NULL);
     kmd_config_init(&config);
@@ -414,19 +416,38 @@ test_a_still_scene_reports_no_motion(void)
     CHECK(kmd_detector_create(&detector, &config));
     CHECK(settle(detector, frame, 60));
 
+    *noisy_frames = 0;
     for (int i = 0; i < 200; i++) {
-        scene(frame, 0, 0, 0, 0, 90u, 0u);
-        if (kmd_detect(detector, frame, NULL, 0u, &result) > 0u) {
-            noisy_frames++;
+        if (i == inject) {
+            scene(frame, 150, 80, 20, 20, 90u, 250u);
+        } else {
+            scene(frame, 0, 0, 0, 0, 90u, 0u);
+        }
+        (void)kmd_detect(detector, frame, NULL, 0u, result);
+        if (result->found > 0u) {
+            (*noisy_frames)++;
         }
     }
-    /* Sensor noise alone must not produce boxes. */
+    kmd_detector_free(detector);
+    free(frame);
+    return true;
+}
+
+static bool
+test_a_still_scene_reports_no_motion(void)
+{
+    kmd_result result;
+    int noisy_frames = -1;
+
+    CHECK(count_noisy_frames(-1, &noisy_frames, &result));
+    /* Sensor noise alone must not produce boxes, on any measured frame. */
     CHECK(noisy_frames == 0);
     CHECK(!result.calibrating);
     CHECK(result.motion_fraction < 0.01f);
 
-    kmd_detector_free(detector);
-    free(frame);
+    /* Positive control: one frame with a subject is counted. */
+    CHECK(count_noisy_frames(100, &noisy_frames, &result));
+    CHECK(noisy_frames >= 1);
     return true;
 }
 

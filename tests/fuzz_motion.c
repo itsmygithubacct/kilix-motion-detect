@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(condition)                                                      \
     do {                                                                      \
@@ -27,15 +28,51 @@ static uint32_t next_random(void)
     return (uint32_t)(random_state >> 16);
 }
 
-static uint64_t hash_bytes(uint64_t hash, const void *value, size_t size)
+/* Fold `value` in at a fixed width, least significant byte first, so the
+ * checksum is the same on any host whatever its size_t or byte order. */
+static uint64_t hash_uint(uint64_t hash, uint64_t value, unsigned width)
 {
-    const uint8_t *bytes = value;
-
-    for (size_t index = 0u; index < size; index++) {
-        hash ^= bytes[index];
+    for (unsigned index = 0u; index < width; index++) {
+        hash ^= (uint8_t)(value >> (8u * index));
         hash *= UINT64_C(1099511628211);
     }
     return hash;
+}
+
+/* Every public decision: counts as 8 bytes, the fraction's IEEE-754 bits
+ * as 4, each flag as 1, and each written box as four 4-byte coordinates. */
+static uint64_t hash_result(uint64_t hash, const kmd_result *result,
+                            const kmd_box *boxes, size_t written)
+{
+    uint32_t fraction_bits;
+
+    memcpy(&fraction_bits, &result->motion_fraction, sizeof(fraction_bits));
+    hash = hash_uint(hash, result->count, 8u);
+    hash = hash_uint(hash, result->found, 8u);
+    hash = hash_uint(hash, fraction_bits, 4u);
+    hash = hash_uint(hash, result->calibrating, 1u);
+    hash = hash_uint(hash, result->scene_changed, 1u);
+    hash = hash_uint(hash, result->skipped, 1u);
+    for (size_t index = 0u; index < written; index++) {
+        hash = hash_uint(hash, (uint32_t)boxes[index].x0, 4u);
+        hash = hash_uint(hash, (uint32_t)boxes[index].y0, 4u);
+        hash = hash_uint(hash, (uint32_t)boxes[index].x1, 4u);
+        hash = hash_uint(hash, (uint32_t)boxes[index].y1, 4u);
+    }
+    return hash;
+}
+
+/* The encoding pinned against a value computed independently of C, so a
+ * host with another size_t or byte order fails here rather than drifting
+ * from the committed baseline for an unrelated reason. */
+static bool encoding_is_portable(void)
+{
+    const kmd_result result = {2u, 3u, 0.25f, true, false, true};
+    const kmd_box boxes[2] = {{1, 2, 3, 4}, {5, 6, 70, 80}};
+
+    CHECK(hash_result(UINT64_C(1469598103934665603), &result, boxes, 2u) ==
+          UINT64_C(0xde16727e289e58d1));
+    return true;
 }
 
 static bool reject_invalid(kmd_config config, unsigned choice)
@@ -152,11 +189,7 @@ static bool run_case(uint64_t *checksum, size_t *frames)
             CHECK(boxes[index].x1 <= config.width);
             CHECK(boxes[index].y1 <= config.height);
         }
-        *checksum = hash_bytes(*checksum, &result.count, sizeof(result.count));
-        *checksum = hash_bytes(*checksum, &result.found, sizeof(result.found));
-        *checksum = hash_bytes(
-            *checksum, &result.motion_fraction, sizeof(result.motion_fraction));
-        *checksum = hash_bytes(*checksum, boxes, written * sizeof(boxes[0]));
+        *checksum = hash_result(*checksum, &result, boxes, written);
         (*frames)++;
         if (frame_number == 4 && (next_random() & 3u) == 0u) {
             kmd_detector_reset(detector);
@@ -188,6 +221,9 @@ int main(int argc, char **argv)
         cases = (size_t)parsed;
     } else if (argc != 1) {
         return 2;
+    }
+    if (!encoding_is_portable()) {
+        return 1;
     }
     for (size_t index = 0u; index < cases; index++) {
         if (!run_case(&checksum, &frames)) {

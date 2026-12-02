@@ -225,7 +225,10 @@ AddressSanitizer and UndefinedBehaviorSanitizer. `make fuzz` and `make bench`
 fold every motion decision into a checksum that is held to committed baselines
 in `tests/`, so a change that silently alters detection behavior fails the
 suite; a deliberate behavior change re-pins them with `KMD_REBASELINE=1` in the
-commit that explains it.
+commit that explains it. Each field is hashed at a fixed width and byte order,
+so the baselines do not depend on the host's `size_t`, and `make bench` also
+checks that a decision change confined to the default configuration moves its
+checksum.
 
 ## License
 
