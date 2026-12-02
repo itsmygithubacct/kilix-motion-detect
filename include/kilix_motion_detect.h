@@ -225,7 +225,9 @@ typedef struct kmd_result {
     /*
      * The background model has not converged yet, so boxes are unreliable
      * and a consumer should not act on them.  True for the first frames
-     * after creation, after a reset, and after a scene change.
+     * after creation, after a reset, and after a scene change.  The first
+     * frame after creation or a reset only seeds the model: it reports no
+     * motion and no boxes.
      */
     bool calibrating;
 
@@ -263,9 +265,9 @@ size_t kmd_detect(
     size_t capacity,
     kmd_result *result);
 
-/* Discard the background model; the next frames recalibrate.  Worth
- * calling when the stream restarts, since the scene may have changed
- * while it was down. */
+/* Discard the background model; the next frame seeds a new one and the
+ * frames after it recalibrate.  Worth calling when the stream restarts,
+ * since the scene may have changed while it was down. */
 void kmd_detector_reset(kmd_detector *detector);
 
 /* The scaled geometry the module works in, for a caller that wants to

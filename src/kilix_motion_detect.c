@@ -79,6 +79,7 @@ struct kmd_detector {
     int contrast_index;
     int contrast_filled;
 
+    bool seeded;          /* the model holds a frame, not zeros */
     bool calibrating;
     int motion_frames;
 };
@@ -300,18 +301,21 @@ static void improve_contrast(kmd_detector *detector)
             }
         }
     }
-    if (low >= high) {
-        /* A single-colour frame has no contrast to improve, and dividing
-         * by the range would be a divide by zero. */
-        return;
+    if (low < high) {
+        detector->contrast_low[detector->contrast_index] = (uint8_t)low;
+        detector->contrast_high[detector->contrast_index] = (uint8_t)high;
+        detector->contrast_index =
+            (detector->contrast_index + 1) % CONTRAST_HISTORY;
+        if (detector->contrast_filled < CONTRAST_HISTORY) {
+            detector->contrast_filled++;
+        }
     }
-
-    detector->contrast_low[detector->contrast_index] = (uint8_t)low;
-    detector->contrast_high[detector->contrast_index] = (uint8_t)high;
-    detector->contrast_index =
-        (detector->contrast_index + 1) % CONTRAST_HISTORY;
-    if (detector->contrast_filled < CONTRAST_HISTORY) {
-        detector->contrast_filled++;
+    /* A frame whose percentiles meet has no range of its own, but the model
+     * was learned through the window's mapping: keep applying it, or the
+     * raw bytes difference against stretched ones as whole-frame motion.
+     * Only with no mapping yet is the frame left as it is. */
+    if (detector->contrast_filled == 0) {
+        return;
     }
 
     {
@@ -837,6 +841,7 @@ void kmd_detector_reset(kmd_detector *detector)
         return;
     }
     memset(detector->model, 0, detector->scaled_pixels * sizeof(float));
+    detector->seeded = false;
     detector->calibrating = true;
     detector->motion_frames = 0;
     detector->contrast_index = 0;
@@ -906,6 +911,20 @@ size_t kmd_detect(
         }
     }
     blur(detector);
+
+    /* The first frame after creation or a reset is the best estimate of the
+     * background there is.  Differencing it against an empty model reports
+     * every bright thing in the scene as motion, and a sparse scene is quiet
+     * enough to end calibration on that comparison. */
+    if (!detector->seeded) {
+        for (size_t i = 0u; i < pixels; i++) {
+            detector->model[i] = (float)detector->gray[i];
+        }
+        detector->seeded = true;
+        detector->calibrating = true;
+        detector->motion_frames = 0;
+        return 0u;
+    }
 
     for (size_t i = 0u; i < pixels; i++) {
         const int model = (int)(detector->model[i] + 0.5f);

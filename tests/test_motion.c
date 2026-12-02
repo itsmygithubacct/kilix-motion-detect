@@ -203,12 +203,14 @@ test_one_pixel_frame_and_bounded_blur(void)
 }
 
 /* On a frame smaller than the percentile denominator, the 4th percentile is
- * still the first real sample, not an invented black value. */
+ * still the first real sample, not an invented black value.  A black frame
+ * seeds the model first; having no span, it leaves the window empty. */
 static bool
 test_tiny_contrast_uses_a_real_sample(void)
 {
     kmd_config config;
     kmd_detector *detector = NULL;
+    const uint8_t black[2] = {0u, 0u};
     const uint8_t frame[2] = {100u, 200u};
     kmd_result result;
 
@@ -222,6 +224,7 @@ test_tiny_contrast_uses_a_real_sample(void)
     config.area_average = false;
     config.lightning_threshold = 1.0f;
     CHECK(kmd_detector_create(&detector, &config));
+    (void)kmd_detect(detector, black, NULL, 0u, &result);
     (void)kmd_detect(detector, frame, NULL, 0u, &result);
     CHECK(result.motion_fraction == 0.5f);
     kmd_detector_free(detector);
@@ -728,6 +731,10 @@ test_pixel_formats_agree(void)
         config.pixfmt = KMD_PIXFMT_BGRA;
         CHECK(kmd_detector_create(&as_bgra, &config));
 
+        /* Seed both models with black. */
+        memset(rgba, 0, (size_t)W * H * 4u);
+        (void)kmd_detect(as_rgba, rgba, NULL, 0u, &rgba_view);
+        (void)kmd_detect(as_bgra, rgba, NULL, 0u, &bgra_view);
         for (size_t p = 0u; p < (size_t)W * H; p++) {
             rgba[p * 4u + 0u] = 255u;
             rgba[p * 4u + 1u] = 0u;
@@ -736,7 +743,7 @@ test_pixel_formats_agree(void)
         }
         (void)kmd_detect(as_rgba, rgba, NULL, 0u, &rgba_view);
         (void)kmd_detect(as_bgra, rgba, NULL, 0u, &bgra_view);
-        /* Against a zeroed model, luma 76 clears the default threshold of
+        /* Against a black model, luma 76 clears the default threshold of
          * 30 and luma 28 does not. */
         CHECK(rgba_view.motion_fraction > 0.9f);
         CHECK(bgra_view.motion_fraction < 0.1f);
@@ -868,6 +875,131 @@ test_calibration_is_reported(void)
     return true;
 }
 
+/*
+ * A stationary bright patch on a dark scene is background from the first
+ * frame.  The model used to start at zero, and a sparse difference against
+ * that was quiet enough to end calibration before anything was learned, so
+ * the patch reported motion for hundreds of frames - after startup, after a
+ * reset and after a mask change alike.
+ */
+static bool
+test_a_static_patch_is_not_motion_after_startup(void)
+{
+    enum { SIDE = 100 };
+    static uint8_t frame[SIDE * SIDE];
+    static uint8_t mask[SIDE * SIDE];
+    kmd_config config;
+    kmd_detector *detector = NULL;
+    kmd_box box;
+    kmd_result result;
+
+    memset(frame, 0, sizeof(frame));
+    for (int y = 40; y < 50; y++) {
+        memset(frame + y * SIDE + 40, 255, 10u);
+    }
+    memset(mask, 1, sizeof(mask));
+    kmd_config_init(&config);
+    config.width = SIDE;
+    config.height = SIDE;
+    CHECK(kmd_detector_create(&detector, &config));
+
+    for (int round = 0; round < 3; round++) {
+        int actionable = 0;
+
+        if (round == 1) {
+            kmd_detector_reset(detector);
+        } else if (round == 2) {
+            CHECK(kmd_detector_set_mask(detector, mask, sizeof(mask)));
+        }
+        /* The first frame only seeds the model. */
+        CHECK(kmd_detect(detector, frame, &box, 1u, &result) == 0u);
+        CHECK(result.calibrating);
+        CHECK(result.found == 0u);
+        for (int i = 1; i < 300; i++) {
+            (void)kmd_detect(detector, frame, &box, 1u, &result);
+            if (!result.calibrating && result.found > 0u) {
+                actionable++;
+            }
+        }
+        CHECK(actionable == 0);
+        CHECK(!result.calibrating);
+
+        /* Positive control: the patch moving is still seen. */
+        for (int y = 40; y < 50; y++) {
+            memset(frame + y * SIDE + 40, 0, 10u);
+            memset(frame + y * SIDE + 70, 255, 10u);
+        }
+        (void)kmd_detect(detector, frame, &box, 1u, &result);
+        CHECK(result.found >= 1u);
+        for (int y = 40; y < 50; y++) {
+            memset(frame + y * SIDE + 70, 0, 10u);
+            memset(frame + y * SIDE + 40, 255, 10u);
+        }
+    }
+    kmd_detector_free(detector);
+    return true;
+}
+
+/*
+ * A low-contrast scene whose 4th and 96th percentiles meet has no span to
+ * stretch.  That frame used to be differenced raw against a model learned
+ * in stretched values, so one column changing turned into whole-frame
+ * motion.  Crossing the cutoff in either direction must keep using the
+ * window's mapping, so only the column that changed is seen.
+ */
+static bool
+test_crossing_the_contrast_cutoff_keeps_the_mapping(void)
+{
+    enum { SIDE = 100 };
+    static const int columns[5] = {10, 30, 50, 70, 90};
+    static uint8_t frame[SIDE * SIDE];
+    kmd_config config;
+    kmd_detector *detector = NULL;
+    kmd_box box;
+    kmd_result result;
+
+    kmd_config_init(&config);
+    config.width = SIDE;
+    config.height = SIDE;
+    config.detect_height = 0;
+    CHECK(kmd_detector_create(&detector, &config));
+
+    /* Five bright columns: exactly 5% of the frame, so a span exists. */
+    memset(frame, 100, sizeof(frame));
+    for (int y = 0; y < SIDE; y++) {
+        for (int c = 0; c < 5; c++) {
+            frame[y * SIDE + columns[c]] = 150u;
+        }
+    }
+    for (int i = 0; i < 60; i++) {
+        (void)kmd_detect(detector, frame, NULL, 0u, &result);
+    }
+    CHECK(!result.calibrating && result.found == 0u);
+
+    for (int direction = 0; direction < 2; direction++) {
+        /* Down to four columns (no span), then back up to five. */
+        const uint8_t value = direction == 0 ? 100u : 150u;
+
+        for (int y = 0; y < SIDE; y++) {
+            frame[y * SIDE + columns[2]] = value;
+        }
+        CHECK(kmd_detect(detector, frame, &box, 1u, &result) == 1u);
+        /* The column and the two its blur reaches, nothing else. */
+        CHECK(result.motion_fraction <= 0.03f);
+        CHECK(!result.scene_changed);
+        CHECK(!result.calibrating);
+        CHECK(result.found == 1u);
+        CHECK(box.x0 >= columns[2] - 3 && box.x1 <= columns[2] + 4);
+        /* Settle on the new state before crossing back. */
+        for (int i = 0; i < 400; i++) {
+            (void)kmd_detect(detector, frame, NULL, 0u, &result);
+        }
+        CHECK(result.found == 0u);
+    }
+    kmd_detector_free(detector);
+    return true;
+}
+
 typedef bool (*test_function)(void);
 
 typedef struct test_case {
@@ -903,7 +1035,11 @@ main(void)
          test_a_stationary_subject_fades_into_background},
         {"capacity is reported not hidden",
          test_capacity_is_reported_not_hidden},
-        {"calibration is reported", test_calibration_is_reported}
+        {"calibration is reported", test_calibration_is_reported},
+        {"a static patch is not motion after startup",
+         test_a_static_patch_is_not_motion_after_startup},
+        {"crossing the contrast cutoff keeps the mapping",
+         test_crossing_the_contrast_cutoff_keeps_the_mapping}
     };
     size_t passed = 0u;
 

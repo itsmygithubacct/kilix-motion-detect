@@ -199,8 +199,10 @@ the image extent.
 
 Creation allocates all per-frame storage, so a successful `kmd_detect()` loop
 cannot later fail for lack of memory. Setting the first mask is the one optional
-post-creation allocation. `kmd_detector_reset()` and mask changes restart
-calibration; consumers should ignore boxes while `result.calibrating` is true.
+post-creation allocation. The first frame after creation, `kmd_detector_reset()`
+or a mask change seeds the background model and reports no motion; calibration
+continues from there, and consumers should ignore boxes while
+`result.calibrating` is true.
 
 `make test` covers library behavior and stream-input error paths. `make fuzz`
 adds deterministic randomized configurations, pixel formats, masks, resets,
