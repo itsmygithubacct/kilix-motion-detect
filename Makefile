@@ -52,13 +52,16 @@ $(BUILD_DIR)/test-%: tests/test_%.c $(STATIC_LIB) | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(EXTRA_CFLAGS) $(LDFLAGS) \
 		$(EXTRA_LDFLAGS) $< $(STATIC_LIB) $(LDLIBS) -o $@
 
-test: $(TEST_BINARIES) $(STREAM_BIN)
+# The benchmark's checksum and the fuzz baseline are decision contracts,
+# not timings: a change to what motion is found changes them.
+test: $(TEST_BINARIES) $(STREAM_BIN) $(BENCH_BIN) $(BENCH_PERTURBED_BIN) $(FUZZ_BIN)
 	@set -e; for binary in $(TEST_BINARIES); do \
 		printf '\n== %s ==\n' "$$binary"; \
 		"$$binary"; \
 	done; \
 	printf '\nall test suites passed\n'
 	KMD_STREAM=$(abspath $(STREAM_BIN)) sh tests/test_stream.sh
+	@$(MAKE) --no-print-directory bench fuzz
 
 # The cost side of every claim in the README: per-frame time at several
 # working heights, with and without contrast normalisation.  Timing is
